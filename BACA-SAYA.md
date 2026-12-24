@@ -30,6 +30,7 @@ Build > Build APK(s).
 | Ketuk lagi (bukan tombol) | Membuka aplikasi musik |
 | Ketuk notifikasi | Membuka notifikasi |
 | Usap ke atas | Menutup |
+| Ketuk di luar pulau | Mengecil (musik) atau menutup (notifikasi) |
 
 ## Catatan
 

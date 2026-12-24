@@ -142,6 +142,11 @@ public class IslandService extends AccessibilityService
         });
 
         root = new FrameLayout(this);
+        root.setOnTouchListener((v, e) -> {
+            if (e.getAction() != MotionEvent.ACTION_OUTSIDE) return false;
+            tapOutside();
+            return true;
+        });
         int w = dp(Prefs.DEFAULT_WIDTH);
         int h = dp(Prefs.DEFAULT_HEIGHT);
         root.addView(pill, new FrameLayout.LayoutParams(w, h,
@@ -225,6 +230,20 @@ public class IslandService extends AccessibilityService
             expanded = false;
             render();
         }
+    }
+
+    /** Ketukan di luar pulau yang sedang melebar; sentuhannya tetap diterima aplikasi di bawah. */
+    private void tapOutside() {
+        if (state == MUSIC_BIG) {
+            handler.removeCallbacks(collapse);
+            expanded = false;
+        } else if (state == NOTICE) {
+            handler.removeCallbacks(hideNotice);
+            notice = null;
+        } else {
+            return;
+        }
+        render();
     }
 
     private void swipeUp() {
@@ -342,6 +361,9 @@ public class IslandService extends AccessibilityService
         // Saat diam, sentuhan diteruskan ke status bar.
         if (state == IDLE) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         else params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        // Selama melebar, ikut diberi tahu kalau ada ketukan di luar pulau.
+        if (big) params.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        else params.flags &= ~WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         int offset = big ? 0 : dp(prefs.getInt(Prefs.X, 0));
         params.y = dp(prefs.getInt(Prefs.Y, 0));
 
