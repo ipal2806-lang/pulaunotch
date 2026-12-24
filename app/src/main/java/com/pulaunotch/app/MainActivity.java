@@ -21,6 +21,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
 
         permissionCard(page);
         positionCard(page);
+        slimeCard(page);
         notificationCard(page);
         crashCard(page);
     }
@@ -225,6 +227,26 @@ public class MainActivity extends Activity {
         int value = Prefs.get(this).getInt(key, fallback) + delta;
         Prefs.get(this).edit().putInt(key, Math.max(min, Math.min(max, value))).apply();
         sync.run();
+    }
+
+    private void slimeCard(LinearLayout page) {
+        LinearLayout card = Ui.card(page, "Slime iseng");
+        Ui.add(card, Ui.text(this, "Sesekali mengintip dari balik kamera saat pulau diam.",
+                13, Ui.MUTED, false), 4);
+        Switch on = new Switch(this);
+        on.setText("Munculkan slime");
+        on.setTextSize(14);
+        on.setTextColor(Ui.INK);
+        on.setChecked(Prefs.get(this).getBoolean(Prefs.SLIME, true));
+        on.setOnCheckedChangeListener((v, checked) ->
+                Prefs.get(this).edit().putBoolean(Prefs.SLIME, checked).apply());
+        Ui.add(card, on, 14);
+        Ui.add(card, Ui.button(this, "Coba sekarang", Ui.ACCENT_SOFT, Ui.ACCENT, () -> {
+            if (!IslandService.demoSlime()) {
+                Toast.makeText(this, "Pastikan pulau aktif, musik dijeda, dan HP tegak.",
+                        Toast.LENGTH_SHORT).show();
+            }
+        }), 12);
     }
 
     private void notificationCard(LinearLayout page) {

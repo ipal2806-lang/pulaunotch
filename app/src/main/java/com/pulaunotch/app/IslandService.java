@@ -38,6 +38,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.lang.reflect.Field;
+import java.util.Random;
+
 /**
  * Menggambar "dynamic island" di atas notch. Dipakai AccessibilityService karena hanya
  * jenis jendela ini yang boleh tampil di atas status bar. Isi layar tidak dibaca.
@@ -82,6 +85,9 @@ public class IslandService extends AccessibilityService
     private boolean screenOn = true;
     private String signature = "";
     private int shownState = -1;
+    private final Random random = new Random();
+    private SlimeView slime;
+    private boolean slimeQueued;
 
     private final Runnable hideNotice = () -> {
         notice = null;
@@ -91,6 +97,10 @@ public class IslandService extends AccessibilityService
         musicVisible = false;
         expanded = false;
         render();
+    };
+    private final Runnable slimeShow = () -> {
+        slimeQueued = false;
+        playSlime();
     };
     private final Runnable collapse = () -> {
         expanded = false;
@@ -137,19 +147,7 @@ public class IslandService extends AccessibilityService
         root.addView(pill, new FrameLayout.LayoutParams(w, h,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
-        params = new WindowManager.LayoutParams(w, h,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        if (Build.VERSION.SDK_INT >= 28) {
-            params.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        if (Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
+        params = overlay(w, h);
         windows.addView(root, params);
 
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -289,6 +287,8 @@ public class IslandService extends AccessibilityService
         boolean music = state == MUSIC || state == MUSIC_BIG;
         if (music && playing && !hidden && screenOn) AudioReader.start(this);
         else AudioReader.stop();
+        updateSlime(state == IDLE && !landscape && screenOn && sample == SAMPLE_NONE
+                && prefs.getBoolean(Prefs.SLIME, true));
 
         String title = "";
         String artist = "";
@@ -342,7 +342,7 @@ public class IslandService extends AccessibilityService
         // Saat diam, sentuhan diteruskan ke status bar.
         if (state == IDLE) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         else params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        params.x = big ? 0 : dp(prefs.getInt(Prefs.X, 0));
+        int offset = big ? 0 : dp(prefs.getInt(Prefs.X, 0));
         params.y = dp(prefs.getInt(Prefs.Y, 0));
 
         pill.removeAllViews();
@@ -361,29 +361,28 @@ public class IslandService extends AccessibilityService
         // Garis tepi ungu selama diatur, supaya batas pulau jelas.
         if (state == IDLE && settingsOpen) background.setStroke(dp(2), 0xFF818CF8);
         else background.setStroke(big ? dp(1) : 0, 0x26FFFFFF); // tepi tipis saat besar
-        resize(width, height, big ? dp(40) : height / 2f);
+        resize(width, height, big ? dp(40) : height / 2f, offset);
     }
 
-    private void resize(int width, int height, float radius) {
-        if (animator != null) animator.cancel();
+    private void resize(int width, int height, float radius, int offset) {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pill.getLayoutParams();
         int fromW = lp.width;
         int fromH = lp.height;
-        if (sample != SAMPLE_NONE) { // tanpa animasi supaya langsung mengikuti jari
-            lp.width = width;
-            lp.height = height;
-            pill.setLayoutParams(lp);
-            params.width = width;
-            params.height = height;
-            windows.updateViewLayout(root, params);
-            background.setCornerRadius(radius);
+        float fromX = params.x + pill.getTranslationX(); // posisi pulau yang terlihat sekarang
+        if (animator != null) animator.cancel();
+        background.setCornerRadius(radius);
+        if (sample != SAMPLE_NONE || (fromW == width && fromH == height && fromX == offset)) {
+            settle(width, height, offset); // langsung, supaya mengikuti jari
             return;
         }
-        // Jendela dibuat cukup besar selama animasi, lalu dipas-kan di akhir.
-        params.width = Math.max(fromW, width);
+
+        // Selama animasi jendela diam di tengah dan cukup lebar; yang bergerak pulaunya.
+        params.x = 0;
+        params.width = Math.max(fromW + 2 * Math.round(Math.abs(fromX)),
+                width + 2 * Math.abs(offset));
         params.height = Math.max(fromH, height);
+        pill.setTranslationX(fromX);
         windows.updateViewLayout(root, params);
-        background.setCornerRadius(radius);
 
         animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(360);
@@ -393,16 +392,115 @@ public class IslandService extends AccessibilityService
             lp.width = fromW + Math.round((width - fromW) * f);
             lp.height = fromH + Math.round((height - fromH) * f);
             pill.setLayoutParams(lp);
+            pill.setTranslationX(fromX + (offset - fromX) * f);
         });
         animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator a) {
+                cancelled = true;
+            }
+
             @Override
             public void onAnimationEnd(Animator a) {
-                params.width = width;
-                params.height = height;
-                windows.updateViewLayout(root, params);
+                if (!cancelled) settle(width, height, offset);
             }
         });
         animator.start();
+    }
+
+    /** Ukuran dan posisi akhir: jendela pas seukuran pulau. */
+    private void settle(int width, int height, int offset) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pill.getLayoutParams();
+        lp.width = width;
+        lp.height = height;
+        pill.setLayoutParams(lp);
+        pill.setTranslationX(0);
+        params.x = offset;
+        params.width = width;
+        params.height = height;
+        windows.updateViewLayout(root, params);
+    }
+
+    private WindowManager.LayoutParams overlay(int width, int height) {
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(width, height,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        if (Build.VERSION.SDK_INT >= 28) {
+            p.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
+        noMoveAnimation(p);
+        return p;
+    }
+
+    /** Tanpa ini Android menggeser jendela dengan animasinya sendiri saat ukurannya berubah. */
+    private static void noMoveAnimation(WindowManager.LayoutParams p) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            p.setCanPlayMoveAnimation(false);
+            return;
+        }
+        try {
+            Field flags = WindowManager.LayoutParams.class.getField("privateFlags");
+            flags.setInt(p, flags.getInt(p) | 0x40); // PRIVATE_FLAG_NO_MOVE_ANIMATION
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    static boolean demoSlime() {
+        return instance != null && instance.playSlime();
+    }
+
+    private void updateSlime(boolean allowed) {
+        if (!allowed) {
+            handler.removeCallbacks(slimeShow);
+            slimeQueued = false;
+            removeSlime();
+        } else if (!slimeQueued && slime == null) {
+            slimeQueued = true;
+            handler.postDelayed(slimeShow, 8000 + random.nextInt(17000));
+        }
+    }
+
+    private boolean playSlime() {
+        boolean landscape = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        if (root == null || slime != null || state != IDLE || !screenOn || landscape) return false;
+        SharedPreferences prefs = Prefs.get(this);
+        int notchW = dp(prefs.getInt(Prefs.WIDTH, Prefs.DEFAULT_WIDTH));
+        int notchH = dp(prefs.getInt(Prefs.HEIGHT, Prefs.DEFAULT_HEIGHT));
+        // Kalau pulau diam disembunyikan, slime muncul dari lingkaran sebesar kamera.
+        boolean pillShown = root.getVisibility() == View.VISIBLE;
+        int coverH = pillShown ? notchH : Math.round(notchH * 0.8f);
+        int coverW = pillShown ? notchW : coverH;
+        int coverTop = (notchH - coverH) / 2;
+
+        slime = new SlimeView(this, coverW, coverH, coverTop, random.nextInt(4),
+                SlimeView.COLORS[random.nextInt(SlimeView.COLORS.length)],
+                getResources().getDisplayMetrics().density, () -> {
+            removeSlime();
+            slimeQueued = false;
+            render(); // menjadwalkan kemunculan berikutnya
+        });
+        WindowManager.LayoutParams p = overlay(coverW + dp(64), coverTop + coverH + dp(40));
+        p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        p.x = dp(prefs.getInt(Prefs.X, 0));
+        p.y = dp(prefs.getInt(Prefs.Y, 0));
+        windows.addView(slime, p);
+        return true;
+    }
+
+    private void removeSlime() {
+        if (slime == null) return;
+        windows.removeView(slime);
+        slime = null;
     }
 
     private View compactMusic(Bitmap art, int notchH) {
@@ -610,6 +708,7 @@ public class IslandService extends AccessibilityService
         if (animator != null) animator.cancel();
         media.stop();
         AudioReader.stop();
+        removeSlime();
         unregisterReceiver(screen);
         Prefs.get(this).unregisterOnSharedPreferenceChangeListener(this);
         windows.removeView(root);
