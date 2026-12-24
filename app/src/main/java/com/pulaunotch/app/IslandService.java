@@ -1,0 +1,534 @@
+package com.pulaunotch.app;
+
+import android.accessibilityservice.AccessibilityService;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.app.ActivityOptions;
+import android.app.KeyguardManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/**
+ * Menggambar "dynamic island" di atas notch. Dipakai AccessibilityService karena hanya
+ * jenis jendela ini yang boleh tampil di atas status bar. Isi layar tidak dibaca.
+ */
+public class IslandService extends AccessibilityService
+        implements MediaWatcher.Listener, SharedPreferences.OnSharedPreferenceChangeListener {
+
+    static IslandService instance;
+
+    private static final int IDLE = 0;
+    private static final int MUSIC = 1;
+    private static final int MUSIC_BIG = 2;
+    private static final int NOTICE = 3;
+
+    private static final class Notice {
+        String app;
+        CharSequence title;
+        CharSequence text;
+        PendingIntent open;
+    }
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private WindowManager windows;
+    private WindowManager.LayoutParams params;
+    private FrameLayout root;
+    private FrameLayout pill;
+    private GradientDrawable background;
+    private ValueAnimator animator;
+    private MediaWatcher media;
+    private MediaController controller;
+    private Notice notice;
+    private boolean playing;
+    private boolean musicVisible;
+    private boolean expanded;
+    private int state = IDLE;
+    private boolean screenOn = true;
+    private String signature = "";
+
+    private final Runnable hideNotice = () -> {
+        notice = null;
+        render();
+    };
+    private final Runnable hideMusic = () -> {
+        musicVisible = false;
+        expanded = false;
+        render();
+    };
+    private final Runnable collapse = () -> {
+        expanded = false;
+        render();
+    };
+
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            screenOn = !Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+            signature = "";
+            render(); // saat layar mati, pembacaan suara ikut berhenti (hemat baterai)
+        }
+    };
+
+    @Override
+    protected void onServiceConnected() {
+        if (root != null) return;
+        windows = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+        background = new GradientDrawable();
+        background.setColor(Color.BLACK);
+        pill = new FrameLayout(this);
+        pill.setBackground(background);
+        pill.setClipToOutline(true);
+        pill.setOnTouchListener(new View.OnTouchListener() {
+            private float downY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    downY = e.getRawY();
+                } else if (e.getAction() == MotionEvent.ACTION_UP) {
+                    if (downY - e.getRawY() > dp(16)) swipeUp();
+                    else tap();
+                }
+                return true;
+            }
+        });
+
+        root = new FrameLayout(this);
+        int w = dp(Prefs.DEFAULT_WIDTH);
+        int h = dp(Prefs.DEFAULT_HEIGHT);
+        root.addView(pill, new FrameLayout.LayoutParams(w, h,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+        params = new WindowManager.LayoutParams(w, h,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        if (Build.VERSION.SDK_INT >= 28) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        if (Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
+        windows.addView(root, params);
+
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        registerReceiver(screen, filter);
+        Prefs.get(this).registerOnSharedPreferenceChangeListener(this);
+
+        instance = this;
+        media = new MediaWatcher(this, this);
+        media.start();
+        render();
+    }
+
+    void startMedia() {
+        if (media != null) media.start();
+    }
+
+    @Override
+    public void onMusicChanged(MediaController newController, boolean isPlaying) {
+        controller = newController;
+        playing = isPlaying;
+        handler.removeCallbacks(hideMusic);
+        if (controller == null) {
+            musicVisible = false;
+            expanded = false;
+        } else if (playing) {
+            musicVisible = true;
+        } else if (musicVisible) {
+            handler.postDelayed(hideMusic, 10000); // dijeda: tunggu sebentar lalu sembunyikan
+        }
+        render();
+    }
+
+    void showNotification(String app, CharSequence title, CharSequence text, PendingIntent open) {
+        if (root == null) return;
+        Notice n = new Notice();
+        n.app = app;
+        n.title = title;
+        n.text = text;
+        n.open = open;
+        KeyguardManager keyguard = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (keyguard.isKeyguardLocked()) { // jangan bocorkan isi pesan di layar kunci
+            n.title = appName(app);
+            n.text = "Notifikasi baru";
+        }
+        notice = n;
+        signature = "";
+        handler.removeCallbacks(hideNotice);
+        handler.postDelayed(hideNotice, 5000);
+        render();
+    }
+
+    private void tap() {
+        if (state == NOTICE) {
+            PendingIntent open = notice.open;
+            handler.removeCallbacks(hideNotice);
+            notice = null;
+            send(open);
+            render();
+        } else if (state == MUSIC) {
+            expanded = true;
+            keepExpanded();
+            render();
+        } else if (state == MUSIC_BIG) {
+            openPlayer();
+            expanded = false;
+            render();
+        }
+    }
+
+    private void swipeUp() {
+        if (state == NOTICE) {
+            handler.removeCallbacks(hideNotice);
+            notice = null;
+        } else if (state == MUSIC_BIG) {
+            expanded = false;
+        }
+        render();
+    }
+
+    private void keepExpanded() {
+        handler.removeCallbacks(collapse);
+        handler.postDelayed(collapse, 6000);
+    }
+
+    private void openPlayer() {
+        if (controller == null) return;
+        if (controller.getSessionActivity() != null) {
+            send(controller.getSessionActivity());
+            return;
+        }
+        Intent i = getPackageManager().getLaunchIntentForPackage(controller.getPackageName());
+        if (i != null) startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    private void send(PendingIntent intent) {
+        if (intent == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                ActivityOptions options = ActivityOptions.makeBasic();
+                options.setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                intent.send(this, 0, null, null, null, null, options.toBundle());
+            } else {
+                intent.send();
+            }
+        } catch (PendingIntent.CanceledException ignored) {
+        }
+    }
+
+    /** Membangun ulang tampilan hanya kalau ada yang benar-benar berubah. */
+    private void render() {
+        if (root == null) return;
+        SharedPreferences prefs = Prefs.get(this);
+        int notchW = dp(prefs.getInt(Prefs.WIDTH, Prefs.DEFAULT_WIDTH));
+        int notchH = dp(prefs.getInt(Prefs.HEIGHT, Prefs.DEFAULT_HEIGHT));
+        boolean landscape = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+
+        if (notice != null) state = NOTICE;
+        else if (musicVisible && controller != null) state = expanded ? MUSIC_BIG : MUSIC;
+        else state = IDLE;
+
+        boolean hidden = landscape || (state == IDLE && !prefs.getBoolean(Prefs.IDLE, true));
+        boolean music = state == MUSIC || state == MUSIC_BIG;
+        if (music && playing && !hidden && screenOn) AudioReader.start(this);
+        else AudioReader.stop();
+
+        String title = "";
+        String artist = "";
+        Bitmap art = null;
+        if (music) {
+            MediaMetadata m = controller.getMetadata();
+            if (m != null) {
+                title = str(m.getText(MediaMetadata.METADATA_KEY_TITLE));
+                artist = str(m.getText(MediaMetadata.METADATA_KEY_ARTIST));
+                art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+                if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            }
+        }
+
+        String next = state + "|" + hidden + "|" + playing + "|" + title + "|" + artist + "|"
+                + (art != null) + "|" + notchW + "|" + notchH + "|"
+                + prefs.getInt(Prefs.X, 0) + "|" + prefs.getInt(Prefs.Y, 0);
+        if (next.equals(signature)) return;
+        signature = next;
+
+        boolean big = state == MUSIC_BIG || state == NOTICE;
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int width = notchW;
+        int height = notchH;
+        View content = null;
+        if (state == MUSIC) {
+            width = notchW + 2 * dp(40);
+            content = compactMusic(art, notchH);
+        } else if (state == MUSIC_BIG) {
+            width = screenW - dp(16);
+            height = notchH + dp(128);
+            content = bigMusic(art, title, artist, notchH);
+        } else if (state == NOTICE) {
+            width = screenW - dp(16);
+            height = notchH + dp(72);
+            content = noticeView(notchH);
+        }
+
+        root.setVisibility(hidden ? View.GONE : View.VISIBLE);
+        // Saat diam, sentuhan diteruskan ke status bar.
+        if (state == IDLE) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        else params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        params.x = big ? 0 : dp(prefs.getInt(Prefs.X, 0));
+        params.y = dp(prefs.getInt(Prefs.Y, 0));
+
+        pill.removeAllViews();
+        if (content != null) {
+            content.setAlpha(0f);
+            pill.addView(content, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            content.animate().alpha(1f).setStartDelay(80).setDuration(180);
+        }
+        resize(width, height, big ? dp(30) : height / 2f);
+    }
+
+    private void resize(int width, int height, float radius) {
+        if (animator != null) animator.cancel();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pill.getLayoutParams();
+        int fromW = lp.width;
+        int fromH = lp.height;
+        // Jendela dibuat cukup besar selama animasi, lalu dipas-kan di akhir.
+        params.width = Math.max(fromW, width);
+        params.height = Math.max(fromH, height);
+        windows.updateViewLayout(root, params);
+        background.setCornerRadius(radius);
+
+        animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(260);
+        animator.setInterpolator(new DecelerateInterpolator());
+        animator.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            lp.width = fromW + Math.round((width - fromW) * f);
+            lp.height = fromH + Math.round((height - fromH) * f);
+            pill.setLayoutParams(lp);
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator a) {
+                params.width = width;
+                params.height = height;
+                windows.updateViewLayout(root, params);
+            }
+        });
+        animator.start();
+    }
+
+    private View compactMusic(Bitmap art, int notchH) {
+        LinearLayout row = row();
+        int size = notchH - dp(10);
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(size, size);
+        artLp.leftMargin = dp(9);
+        row.addView(artView(art, size), artLp);
+        row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f)); // ruang kamera
+        BarsView bars = new BarsView(this);
+        bars.setPlaying(playing);
+        LinearLayout.LayoutParams barsLp = new LinearLayout.LayoutParams(dp(22), dp(16));
+        barsLp.rightMargin = dp(10);
+        row.addView(bars, barsLp);
+        return row;
+    }
+
+    private View bigMusic(Bitmap art, String title, String artist, int notchH) {
+        LinearLayout column = column();
+        column.setPadding(dp(18), notchH, dp(18), dp(6));
+
+        LinearLayout top = row();
+        top.addView(artView(art, dp(56)), new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout texts = column();
+        texts.setPadding(dp(12), 0, dp(12), 0);
+        texts.addView(text(title, 15, Color.WHITE, 1));
+        texts.addView(text(artist, 13, Color.LTGRAY, 1));
+        top.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+        BarsView bars = new BarsView(this);
+        bars.setPlaying(playing);
+        top.addView(bars, new LinearLayout.LayoutParams(dp(32), dp(28)));
+        column.addView(top, new LinearLayout.LayoutParams(-1, dp(64)));
+
+        LinearLayout controls = row();
+        controls.setGravity(Gravity.CENTER);
+        controls.addView(button(android.R.drawable.ic_media_previous,
+                () -> controller.getTransportControls().skipToPrevious()));
+        controls.addView(button(playing ? android.R.drawable.ic_media_pause
+                : android.R.drawable.ic_media_play, () -> {
+            if (playing) controller.getTransportControls().pause();
+            else controller.getTransportControls().play();
+        }));
+        controls.addView(button(android.R.drawable.ic_media_next,
+                () -> controller.getTransportControls().skipToNext()));
+        column.addView(controls, new LinearLayout.LayoutParams(-1, dp(52)));
+        return column;
+    }
+
+    private View noticeView(int notchH) {
+        LinearLayout row = row();
+        row.setPadding(dp(18), notchH, dp(18), dp(8));
+        ImageView icon = new ImageView(this);
+        try {
+            icon.setImageDrawable(getPackageManager().getApplicationIcon(notice.app));
+        } catch (PackageManager.NameNotFoundException e) {
+            icon.setImageResource(android.R.drawable.ic_dialog_info);
+        }
+        row.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout texts = column();
+        texts.setPadding(dp(12), 0, 0, 0);
+        texts.addView(text(str(notice.title), 14, Color.WHITE, 1));
+        texts.addView(text(str(notice.text), 13, Color.LTGRAY, 2));
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+        return row;
+    }
+
+    private ImageView artView(Bitmap art, int size) {
+        ImageView view = new ImageView(this);
+        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (art != null) view.setImageBitmap(art);
+        else view.setImageResource(android.R.drawable.ic_media_play);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(0xFF27272A);
+        shape.setCornerRadius(size / 4f);
+        view.setBackground(shape);
+        view.setClipToOutline(true);
+        return view;
+    }
+
+    private ImageView button(int icon, Runnable action) {
+        ImageView view = new ImageView(this);
+        view.setImageResource(icon);
+        view.setColorFilter(Color.WHITE);
+        view.setPadding(dp(12), dp(8), dp(12), dp(8));
+        view.setLayoutParams(new LinearLayout.LayoutParams(dp(68), dp(48)));
+        view.setOnClickListener(v -> {
+            if (controller == null) return;
+            keepExpanded();
+            action.run();
+        });
+        return view;
+    }
+
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private TextView text(String value, int sp, int color, int lines) {
+        TextView t = new TextView(this);
+        t.setText(value);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setMaxLines(lines);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    private String appName(String app) {
+        PackageManager pm = getPackageManager();
+        try {
+            return pm.getApplicationLabel(pm.getApplicationInfo(app, 0)).toString();
+        } catch (PackageManager.NameNotFoundException e) {
+            return app;
+        }
+    }
+
+    private static String str(CharSequence value) {
+        return value == null ? "" : value.toString();
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+        render();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        signature = "";
+        render();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // Sengaja kosong: aplikasi ini tidak membaca isi layar.
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        shutdown();
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        shutdown();
+        super.onDestroy();
+    }
+
+    private void shutdown() {
+        if (root == null) return;
+        instance = null;
+        handler.removeCallbacksAndMessages(null);
+        if (animator != null) animator.cancel();
+        media.stop();
+        AudioReader.stop();
+        unregisterReceiver(screen);
+        Prefs.get(this).unregisterOnSharedPreferenceChangeListener(this);
+        windows.removeView(root);
+        root = null;
+        signature = "";
+    }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pulau Notch</string>
+    <string name="access_desc">Dipakai hanya untuk menggambar pulau di atas notch. Tidak membaca isi layar dan tidak mencatat ketikan.</string>
+</resources>
