@@ -13,11 +13,14 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.os.Build;
@@ -29,7 +32,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -78,6 +81,7 @@ public class IslandService extends AccessibilityService
     private int state = IDLE;
     private boolean screenOn = true;
     private String signature = "";
+    private int shownState = -1;
 
     private final Runnable hideNotice = () -> {
         notice = null;
@@ -201,6 +205,7 @@ public class IslandService extends AccessibilityService
         }
         notice = n;
         signature = "";
+        shownState = -1; // animasikan lagi untuk notifikasi baru
         handler.removeCallbacks(hideNotice);
         handler.postDelayed(hideNotice, 5000);
         render();
@@ -287,12 +292,14 @@ public class IslandService extends AccessibilityService
 
         String title = "";
         String artist = "";
+        long duration = 0;
         Bitmap art = null;
         if (music && controller != null) {
             MediaMetadata m = controller.getMetadata();
             if (m != null) {
                 title = str(m.getText(MediaMetadata.METADATA_KEY_TITLE));
                 artist = str(m.getText(MediaMetadata.METADATA_KEY_ARTIST));
+                duration = m.getLong(MediaMetadata.METADATA_KEY_DURATION);
                 art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
                 if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_ART);
                 if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
@@ -304,7 +311,7 @@ public class IslandService extends AccessibilityService
                 + prefs.getInt(Prefs.X, 0) + "|" + prefs.getInt(Prefs.Y, 0) + "|"
                 + settingsOpen + "|" + sample + "|"
                 + prefs.getInt(Prefs.MUSIC_WIDTH, Prefs.DEFAULT_MUSIC_WIDTH) + "|"
-                + (controller == null ? "" : controller.getPackageName());
+                + (controller == null ? "" : controller.getPackageName()) + "|" + duration;
         if (next.equals(signature)) return;
         signature = next;
 
@@ -313,20 +320,25 @@ public class IslandService extends AccessibilityService
         int width = notchW;
         int height = notchH;
         View content = null;
+        int top = topSpace(notchH);
         if (state == MUSIC) {
             width = dp(prefs.getInt(Prefs.MUSIC_WIDTH, Prefs.DEFAULT_MUSIC_WIDTH));
             content = compactMusic(art, notchH);
         } else if (state == MUSIC_BIG) {
             width = screenW - dp(16);
-            height = notchH + dp(128);
-            content = bigMusic(art, title, artist, notchH);
+            height = top + dp(60) + (duration > 0 ? dp(40) : 0) + dp(58) + dp(10);
+            String subtitle = artist.isEmpty() ? appName(controller.getPackageName()) : artist;
+            content = bigMusic(art, title, subtitle, duration, top);
         } else if (state == NOTICE) {
             width = screenW - dp(16);
-            height = notchH + dp(72);
-            content = noticeView(notchH);
+            height = top + dp(74) + dp(10);
+            content = noticeView(top);
         }
 
         root.setVisibility(hidden ? View.GONE : View.VISIBLE);
+        // Animasi muncul hanya saat jenis tampilan berganti, bukan tiap jeda/putar.
+        boolean fresh = state != shownState;
+        shownState = hidden ? -1 : state;
         // Saat diam, sentuhan diteruskan ke status bar.
         if (state == IDLE) params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         else params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -335,14 +347,21 @@ public class IslandService extends AccessibilityService
 
         pill.removeAllViews();
         if (content != null) {
-            content.setAlpha(0f);
-            pill.addView(content, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            content.animate().alpha(1f).setStartDelay(80).setDuration(180);
+            // Ukuran isi tetap, pulau yang membuka menutupinya: teks tidak ikut gepeng.
+            pill.addView(content, new FrameLayout.LayoutParams(width, height,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+            if (fresh) {
+                content.setAlpha(0f);
+                content.setScaleX(0.94f);
+                content.setScaleY(0.94f);
+                content.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setStartDelay(90).setDuration(240);
+            }
         }
         // Garis tepi ungu selama diatur, supaya batas pulau jelas.
-        background.setStroke(state == IDLE && settingsOpen ? dp(2) : 0, 0xFF818CF8);
-        resize(width, height, big ? dp(30) : height / 2f);
+        if (state == IDLE && settingsOpen) background.setStroke(dp(2), 0xFF818CF8);
+        else background.setStroke(big ? dp(1) : 0, 0x26FFFFFF); // tepi tipis saat besar
+        resize(width, height, big ? dp(40) : height / 2f);
     }
 
     private void resize(int width, int height, float radius) {
@@ -367,8 +386,8 @@ public class IslandService extends AccessibilityService
         background.setCornerRadius(radius);
 
         animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(260);
-        animator.setInterpolator(new DecelerateInterpolator());
+        animator.setDuration(360);
+        animator.setInterpolator(new PathInterpolator(0.2f, 0.9f, 0.2f, 1f));
         animator.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
             lp.width = fromW + Math.round((width - fromW) * f);
@@ -402,51 +421,69 @@ public class IslandService extends AccessibilityService
         return row;
     }
 
-    private View bigMusic(Bitmap art, String title, String artist, int notchH) {
-        LinearLayout column = column();
-        column.setPadding(dp(18), notchH, dp(18), dp(6));
+    /** Jarak dari atas pulau supaya isi tidak tertutup kamera. */
+    private int topSpace(int notchH) {
+        return Math.max(dp(18), notchH - dp(6));
+    }
 
-        LinearLayout top = row();
-        top.addView(artView(art, dp(56)), new LinearLayout.LayoutParams(dp(56), dp(56)));
+    private View bigMusic(Bitmap art, String title, String subtitle, long duration, int top) {
+        LinearLayout column = column();
+        column.setPadding(dp(22), top, dp(22), dp(10));
+
+        LinearLayout header = row();
+        header.addView(artView(art, dp(60)), new LinearLayout.LayoutParams(dp(60), dp(60)));
         LinearLayout texts = column();
-        texts.setPadding(dp(12), 0, dp(12), 0);
-        texts.addView(text(title, 15, Color.WHITE, 1));
-        texts.addView(text(artist, 13, Color.LTGRAY, 1));
-        top.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+        texts.setPadding(dp(14), 0, dp(14), 0);
+        TextView name = text(title.isEmpty() ? subtitle : title, 17, Color.WHITE, 1);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.MARQUEE); // judul panjang berjalan
+        name.setSelected(true);
+        texts.addView(name);
+        texts.addView(text(subtitle, 14, 0xFFA1A1AA, 1));
+        header.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         BarsView bars = new BarsView(this);
         bars.setPlaying(playing);
-        top.addView(bars, new LinearLayout.LayoutParams(dp(44), dp(34)));
-        column.addView(top, new LinearLayout.LayoutParams(-1, dp(64)));
+        header.addView(bars, new LinearLayout.LayoutParams(dp(36), dp(30)));
+        column.addView(header, new LinearLayout.LayoutParams(-1, dp(60)));
+
+        if (duration > 0) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(32));
+            lp.topMargin = dp(8);
+            column.addView(new ProgressView(this, controller, duration, this::keepExpanded), lp);
+        }
 
         LinearLayout controls = row();
         controls.setGravity(Gravity.CENTER);
-        controls.addView(button(android.R.drawable.ic_media_previous,
+        controls.addView(button(R.drawable.ic_previous, 34,
                 () -> controller.getTransportControls().skipToPrevious()));
-        controls.addView(button(playing ? android.R.drawable.ic_media_pause
-                : android.R.drawable.ic_media_play, () -> {
+        controls.addView(button(playing ? R.drawable.ic_pause : R.drawable.ic_play, 40, () -> {
             if (playing) controller.getTransportControls().pause();
             else controller.getTransportControls().play();
         }));
-        controls.addView(button(android.R.drawable.ic_media_next,
+        controls.addView(button(R.drawable.ic_next, 34,
                 () -> controller.getTransportControls().skipToNext()));
-        column.addView(controls, new LinearLayout.LayoutParams(-1, dp(52)));
+        column.addView(controls, new LinearLayout.LayoutParams(-1, dp(58)));
         return column;
     }
 
-    private View noticeView(int notchH) {
+    private View noticeView(int top) {
         LinearLayout row = row();
-        row.setPadding(dp(18), notchH, dp(18), dp(8));
+        row.setPadding(dp(22), top, dp(22), dp(10));
         ImageView icon = new ImageView(this);
         try {
             icon.setImageDrawable(getPackageManager().getApplicationIcon(notice.app));
         } catch (PackageManager.NameNotFoundException e) {
             icon.setImageResource(android.R.drawable.ic_dialog_info);
         }
-        row.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        row.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout texts = column();
-        texts.setPadding(dp(12), 0, 0, 0);
-        texts.addView(text(str(notice.title), 14, Color.WHITE, 1));
-        texts.addView(text(str(notice.text), 13, Color.LTGRAY, 2));
+        texts.setPadding(dp(14), 0, 0, 0);
+        texts.addView(text(appName(notice.app) + "  •  sekarang", 12, 0xFFA1A1AA, 1));
+        TextView title = text(str(notice.title), 15, Color.WHITE, 1);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        texts.addView(title);
+        texts.addView(text(str(notice.text), 13, 0xFFD4D4D8, 2));
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         return row;
     }
@@ -457,15 +494,17 @@ public class IslandService extends AccessibilityService
         if (art != null) {
             view.setImageBitmap(art);
         } else {
-            // Tanpa sampul lagu: pakai ikon aplikasi pemutarnya.
-            view.setImageResource(android.R.drawable.ic_media_play);
+            // Tanpa sampul lagu: pakai ikon aplikasi pemutarnya, tanpa bingkai.
             if (controller != null) {
                 try {
                     view.setImageDrawable(getPackageManager()
                             .getApplicationIcon(controller.getPackageName()));
+                    return view;
                 } catch (PackageManager.NameNotFoundException ignored) {
                 }
             }
+            view.setImageResource(R.drawable.ic_play);
+            view.setPadding(size / 4, size / 4, size / 4, size / 4);
         }
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(0xFF27272A);
@@ -475,12 +514,14 @@ public class IslandService extends AccessibilityService
         return view;
     }
 
-    private ImageView button(int icon, Runnable action) {
+    private ImageView button(int icon, int size, Runnable action) {
         ImageView view = new ImageView(this);
         view.setImageResource(icon);
-        view.setColorFilter(Color.WHITE);
-        view.setPadding(dp(12), dp(8), dp(12), dp(8));
-        view.setLayoutParams(new LinearLayout.LayoutParams(dp(68), dp(48)));
+        int sidePad = (dp(84) - dp(size)) / 2;
+        int topPad = (dp(52) - dp(size)) / 2;
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, null));
+        view.setPadding(sidePad, topPad, sidePad, topPad); // setelah latar, agar tidak tertimpa
+        view.setLayoutParams(new LinearLayout.LayoutParams(dp(84), dp(52)));
         view.setOnClickListener(v -> {
             if (controller == null) return;
             keepExpanded();
