@@ -165,6 +165,7 @@ public class IslandService extends AccessibilityService
         media = new MediaWatcher(this, this);
         media.start();
         render();
+        handler.postDelayed(() -> NotifListener.reconnect(this), 3000);
     }
 
     /** Layar pengaturan terbuka (open) dan contoh tampilan yang sedang diatur (what). */

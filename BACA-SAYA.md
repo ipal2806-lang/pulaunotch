@@ -32,6 +32,12 @@ Build > Build APK(s).
 | Usap ke atas | Menutup |
 | Ketuk di luar pulau | Mengecil (musik) atau menutup (notifikasi) |
 
+## Pop-up sistem
+
+Matikan hanya pop-up-nya, jangan notifikasinya. Lewat aplikasi: Notifikasi >
+Atur pop-up sistem. Untuk WhatsApp juga bisa: Setelan WhatsApp > Notifikasi >
+matikan "Gunakan notifikasi prioritas tinggi" untuk pesan dan grup.
+
 ## Catatan
 
 - Visualizer mengikuti suara asli jika HP mengizinkan. Jika tidak (atau izin

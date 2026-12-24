@@ -10,8 +10,8 @@ android {
         applicationId "com.pulaunotch.app"
         minSdk 26
         targetSdk 34
-        versionCode 6
-        versionName "1.5"
+        versionCode 7
+        versionName "1.6"
     }
 
     // Kunci dari cache GitHub (tidak ikut di repo) supaya update bisa menimpa versi lama.

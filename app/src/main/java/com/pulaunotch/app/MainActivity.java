@@ -44,9 +44,12 @@ public class MainActivity extends Activity {
     private final Runnable endSample =
             () -> IslandService.preview(true, IslandService.SAMPLE_NONE);
 
+    private final Runnable reconnect = () -> NotifListener.reconnect(this);
+
     private TextView status;
     private TextView stoppedHint;
     private TextView appCount;
+    private TextView listenerInfo;
     private LinearLayout restrictedHelp;
     private Button accessibility;
     private Button notifications;
@@ -80,12 +83,14 @@ public class MainActivity extends Activity {
         // Pulau selalu tampil selama layar ini terbuka.
         IslandService.preview(true, IslandService.SAMPLE_NONE);
         handler.post(refresher);
+        handler.postDelayed(reconnect, 2000);
     }
 
     @Override
     protected void onPause() {
         handler.removeCallbacks(refresher);
         handler.removeCallbacks(endSample);
+        handler.removeCallbacks(reconnect);
         IslandService.preview(false, IslandService.SAMPLE_NONE);
         super.onPause();
     }
@@ -266,6 +271,36 @@ public class MainActivity extends Activity {
                         "Begini notifikasi muncul di pulau", null);
             }
         }), 10);
+
+        listenerInfo = Ui.text(this, "", 13, Ui.MUTED, false);
+        Ui.add(card, listenerInfo, 14);
+
+        Ui.add(card, Ui.text(this, "Pop-up sistem masih muncul? Matikan pop-up aplikasinya saja, "
+                + "jangan notifikasinya, supaya pulau tetap menerima.", 13, Ui.MUTED, false), 16);
+        Ui.add(card, Ui.button(this, "Atur pop-up sistem", Ui.ACCENT_SOFT, Ui.ACCENT,
+                this::choosePopupApp), 10);
+    }
+
+    /** Membuka halaman notifikasi milik aplikasi terpilih, tempat pop-up bisa dimatikan. */
+    private void choosePopupApp() {
+        PackageManager pm = getPackageManager();
+        Map<String, String> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String app : Prefs.apps(this)) {
+            try {
+                if (pm.getLaunchIntentForPackage(app) == null) continue;
+                byName.put(pm.getApplicationLabel(pm.getApplicationInfo(app, 0)).toString(), app);
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+        }
+        List<String> packages = new ArrayList<>(byName.values());
+        CharSequence[] labels = byName.keySet().toArray(new CharSequence[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("Atur pop-up untuk")
+                .setItems(labels, (dialog, which) ->
+                        startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packages.get(which))))
+                .setNegativeButton("Batal", null)
+                .show();
     }
 
     /** Hanya muncul kalau aplikasi pernah berhenti mendadak, supaya errornya bisa dikirim. */
@@ -305,6 +340,13 @@ public class MainActivity extends Activity {
             if (getPackageManager().getLaunchIntentForPackage(app) != null) count++;
         }
         appCount.setText(count + " aplikasi dipilih");
+
+        StringBuilder info = new StringBuilder("Penerima notifikasi: ");
+        if (NotifListener.connected) info.append("tersambung");
+        else if (listed("enabled_notification_listeners")) info.append("terputus");
+        else info.append("belum diizinkan");
+        for (String line : NotifListener.LOG) info.append("\n").append(line);
+        listenerInfo.setText(info);
         if (running) IslandService.instance.startMedia();
     }
 
