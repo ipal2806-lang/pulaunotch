@@ -43,6 +43,8 @@ public class IslandService extends AccessibilityService
         implements MediaWatcher.Listener, SharedPreferences.OnSharedPreferenceChangeListener {
 
     static IslandService instance;
+    private static boolean settingsOpen;
+    private static boolean adjusting;
 
     private static final int IDLE = 0;
     private static final int MUSIC = 1;
@@ -154,6 +156,13 @@ public class IslandService extends AccessibilityService
         render();
     }
 
+    /** Layar pengaturan terbuka (open) dan slider sedang digeser (dragging). */
+    static void preview(boolean open, boolean dragging) {
+        settingsOpen = open;
+        adjusting = dragging;
+        if (instance != null) instance.render();
+    }
+
     void startMedia() {
         if (media != null) media.start();
     }
@@ -260,11 +269,13 @@ public class IslandService extends AccessibilityService
         boolean landscape = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
 
-        if (notice != null) state = NOTICE;
+        if (adjusting) state = IDLE; // saat digeser, tampilkan ukuran notch-nya saja
+        else if (notice != null) state = NOTICE;
         else if (musicVisible && controller != null) state = expanded ? MUSIC_BIG : MUSIC;
         else state = IDLE;
 
-        boolean hidden = landscape || (state == IDLE && !prefs.getBoolean(Prefs.IDLE, true));
+        boolean hidden = landscape
+                || (state == IDLE && !settingsOpen && !prefs.getBoolean(Prefs.IDLE, true));
         boolean music = state == MUSIC || state == MUSIC_BIG;
         if (music && playing && !hidden && screenOn) AudioReader.start(this);
         else AudioReader.stop();
@@ -284,7 +295,8 @@ public class IslandService extends AccessibilityService
 
         String next = state + "|" + hidden + "|" + playing + "|" + title + "|" + artist + "|"
                 + (art != null) + "|" + notchW + "|" + notchH + "|"
-                + prefs.getInt(Prefs.X, 0) + "|" + prefs.getInt(Prefs.Y, 0);
+                + prefs.getInt(Prefs.X, 0) + "|" + prefs.getInt(Prefs.Y, 0) + "|"
+                + settingsOpen + "|" + adjusting;
         if (next.equals(signature)) return;
         signature = next;
 
@@ -320,6 +332,8 @@ public class IslandService extends AccessibilityService
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             content.animate().alpha(1f).setStartDelay(80).setDuration(180);
         }
+        // Garis tepi ungu selama diatur, supaya batas pulau jelas.
+        background.setStroke(state == IDLE && settingsOpen ? dp(2) : 0, 0xFF818CF8);
         resize(width, height, big ? dp(30) : height / 2f);
     }
 
@@ -328,6 +342,16 @@ public class IslandService extends AccessibilityService
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pill.getLayoutParams();
         int fromW = lp.width;
         int fromH = lp.height;
+        if (adjusting) { // tanpa animasi supaya langsung mengikuti jari
+            lp.width = width;
+            lp.height = height;
+            pill.setLayoutParams(lp);
+            params.width = width;
+            params.height = height;
+            windows.updateViewLayout(root, params);
+            background.setCornerRadius(radius);
+            return;
+        }
         // Jendela dibuat cukup besar selama animasi, lalu dipas-kan di akhir.
         params.width = Math.max(fromW, width);
         params.height = Math.max(fromH, height);

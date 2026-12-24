@@ -40,5 +40,6 @@ Build > Build APK(s).
 - Di HP Xiaomi, Oppo, Vivo, dan sejenisnya, matikan pembatasan baterai untuk
   aplikasi ini supaya tidak dimatikan sistem.
 - Di mode lanskap pulau disembunyikan.
-- Jika memasang build baru gagal, hapus dulu versi lama (tanda tangan debug
-  berbeda setiap build).
+- Update dari versi 1.0: hapus dulu versi lama. Setelah itu build baru bisa
+  menimpa versi lama selama kuncinya masih ada di cache GitHub (hilang kalau
+  7 hari tidak ada build).
