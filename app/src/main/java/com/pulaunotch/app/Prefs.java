@@ -15,9 +15,11 @@ final class Prefs {
     static final String Y = "y";
     static final String IDLE = "idle";
     static final String APPS = "apps";
+    static final String MUSIC_WIDTH = "music_width";
 
     static final int DEFAULT_WIDTH = 110;
     static final int DEFAULT_HEIGHT = 32;
+    static final int DEFAULT_MUSIC_WIDTH = 130;
 
     static SharedPreferences get(Context c) {
         return c.getSharedPreferences("pulau", Context.MODE_PRIVATE);

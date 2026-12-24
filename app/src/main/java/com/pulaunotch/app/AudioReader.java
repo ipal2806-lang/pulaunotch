@@ -11,8 +11,9 @@ import android.os.SystemClock;
  * Sebagian HP tidak mengizinkannya; dalam kasus itu BarsView memakai animasi biasa.
  */
 final class AudioReader {
-    private static final int[] EDGES = {1, 4, 10, 24, 60, 160};
-    private static final float[] LEVELS = new float[5];
+    private static final int[] EDGES = {1, 3, 6, 11, 20, 36, 70, 140};
+    private static final float[] LEVELS = new float[7];
+    private static final float[] PEAKS = new float[7];
     private static Visualizer visualizer;
     private static long lastSound;
 
@@ -34,7 +35,7 @@ final class AudioReader {
                 public void onFftDataCapture(Visualizer source, byte[] fft, int rate) {
                     read(fft);
                 }
-            }, Visualizer.getMaxCaptureRate() / 2, false, true);
+            }, Visualizer.getMaxCaptureRate(), false, true);
             v.setEnabled(true);
             visualizer = v;
         } catch (RuntimeException e) {
@@ -70,7 +71,10 @@ final class AudioReader {
             }
             float average = count == 0 ? 0 : sum / count;
             if (average > 1.5f) sound = true;
-            LEVELS[band] = Math.min(1f, (float) Math.sqrt(average) / 8f);
+            float energy = (float) Math.sqrt(average);
+            PEAKS[band] = Math.max(energy, PEAKS[band] * 0.96f);
+            LEVELS[band] = energy < 0.8f ? 0f
+                    : (float) Math.pow(energy / Math.max(PEAKS[band], 2.5f), 1.8);
         }
         if (sound) lastSound = SystemClock.uptimeMillis();
     }

@@ -42,9 +42,13 @@ import android.widget.TextView;
 public class IslandService extends AccessibilityService
         implements MediaWatcher.Listener, SharedPreferences.OnSharedPreferenceChangeListener {
 
+    static final int SAMPLE_NONE = 0;
+    static final int SAMPLE_NOTCH = 1;
+    static final int SAMPLE_MUSIC = 2;
+
     static IslandService instance;
     private static boolean settingsOpen;
-    private static boolean adjusting;
+    private static int sample;
 
     private static final int IDLE = 0;
     private static final int MUSIC = 1;
@@ -156,10 +160,10 @@ public class IslandService extends AccessibilityService
         render();
     }
 
-    /** Layar pengaturan terbuka (open) dan slider sedang digeser (dragging). */
-    static void preview(boolean open, boolean dragging) {
+    /** Layar pengaturan terbuka (open) dan contoh tampilan yang sedang diatur (what). */
+    static void preview(boolean open, int what) {
         settingsOpen = open;
-        adjusting = dragging;
+        sample = what;
         if (instance != null) instance.render();
     }
 
@@ -269,7 +273,8 @@ public class IslandService extends AccessibilityService
         boolean landscape = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_LANDSCAPE;
 
-        if (adjusting) state = IDLE; // saat digeser, tampilkan ukuran notch-nya saja
+        if (sample == SAMPLE_NOTCH) state = IDLE; // saat diatur, tampilkan contohnya
+        else if (sample == SAMPLE_MUSIC) state = MUSIC;
         else if (notice != null) state = NOTICE;
         else if (musicVisible && controller != null) state = expanded ? MUSIC_BIG : MUSIC;
         else state = IDLE;
@@ -283,20 +288,23 @@ public class IslandService extends AccessibilityService
         String title = "";
         String artist = "";
         Bitmap art = null;
-        if (music) {
+        if (music && controller != null) {
             MediaMetadata m = controller.getMetadata();
             if (m != null) {
                 title = str(m.getText(MediaMetadata.METADATA_KEY_TITLE));
                 artist = str(m.getText(MediaMetadata.METADATA_KEY_ARTIST));
                 art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
                 if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_ART);
+                if (art == null) art = m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
             }
         }
 
         String next = state + "|" + hidden + "|" + playing + "|" + title + "|" + artist + "|"
                 + (art != null) + "|" + notchW + "|" + notchH + "|"
                 + prefs.getInt(Prefs.X, 0) + "|" + prefs.getInt(Prefs.Y, 0) + "|"
-                + settingsOpen + "|" + adjusting;
+                + settingsOpen + "|" + sample + "|"
+                + prefs.getInt(Prefs.MUSIC_WIDTH, Prefs.DEFAULT_MUSIC_WIDTH) + "|"
+                + (controller == null ? "" : controller.getPackageName());
         if (next.equals(signature)) return;
         signature = next;
 
@@ -306,7 +314,7 @@ public class IslandService extends AccessibilityService
         int height = notchH;
         View content = null;
         if (state == MUSIC) {
-            width = notchW + 2 * dp(40);
+            width = dp(prefs.getInt(Prefs.MUSIC_WIDTH, Prefs.DEFAULT_MUSIC_WIDTH));
             content = compactMusic(art, notchH);
         } else if (state == MUSIC_BIG) {
             width = screenW - dp(16);
@@ -342,7 +350,7 @@ public class IslandService extends AccessibilityService
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pill.getLayoutParams();
         int fromW = lp.width;
         int fromH = lp.height;
-        if (adjusting) { // tanpa animasi supaya langsung mengikuti jari
+        if (sample != SAMPLE_NONE) { // tanpa animasi supaya langsung mengikuti jari
             lp.width = width;
             lp.height = height;
             pill.setLayoutParams(lp);
@@ -382,13 +390,14 @@ public class IslandService extends AccessibilityService
         LinearLayout row = row();
         int size = notchH - dp(10);
         LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(size, size);
-        artLp.leftMargin = dp(9);
+        artLp.leftMargin = dp(6);
         row.addView(artView(art, size), artLp);
         row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f)); // ruang kamera
         BarsView bars = new BarsView(this);
-        bars.setPlaying(playing);
-        LinearLayout.LayoutParams barsLp = new LinearLayout.LayoutParams(dp(22), dp(16));
-        barsLp.rightMargin = dp(10);
+        bars.setPlaying(playing || sample == SAMPLE_MUSIC);
+        LinearLayout.LayoutParams barsLp =
+                new LinearLayout.LayoutParams(dp(28), Math.max(dp(14), notchH - dp(12)));
+        barsLp.rightMargin = dp(8);
         row.addView(bars, barsLp);
         return row;
     }
@@ -406,7 +415,7 @@ public class IslandService extends AccessibilityService
         top.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
         BarsView bars = new BarsView(this);
         bars.setPlaying(playing);
-        top.addView(bars, new LinearLayout.LayoutParams(dp(32), dp(28)));
+        top.addView(bars, new LinearLayout.LayoutParams(dp(44), dp(34)));
         column.addView(top, new LinearLayout.LayoutParams(-1, dp(64)));
 
         LinearLayout controls = row();
@@ -445,8 +454,19 @@ public class IslandService extends AccessibilityService
     private ImageView artView(Bitmap art, int size) {
         ImageView view = new ImageView(this);
         view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        if (art != null) view.setImageBitmap(art);
-        else view.setImageResource(android.R.drawable.ic_media_play);
+        if (art != null) {
+            view.setImageBitmap(art);
+        } else {
+            // Tanpa sampul lagu: pakai ikon aplikasi pemutarnya.
+            view.setImageResource(android.R.drawable.ic_media_play);
+            if (controller != null) {
+                try {
+                    view.setImageDrawable(getPackageManager()
+                            .getApplicationIcon(controller.getPackageName()));
+                } catch (PackageManager.NameNotFoundException ignored) {
+                }
+            }
+        }
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(0xFF27272A);
         shape.setCornerRadius(size / 4f);

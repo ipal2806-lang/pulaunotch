@@ -40,6 +40,9 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable endSample =
+            () -> IslandService.preview(true, IslandService.SAMPLE_NONE);
+
     private TextView status;
     private TextView stoppedHint;
     private TextView appCount;
@@ -72,14 +75,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        IslandService.preview(true, false); // pulau selalu tampil selama layar ini terbuka
+        // Pulau selalu tampil selama layar ini terbuka.
+        IslandService.preview(true, IslandService.SAMPLE_NONE);
         handler.post(refresher);
     }
 
     @Override
     protected void onPause() {
         handler.removeCallbacks(refresher);
-        IslandService.preview(false, false);
+        handler.removeCallbacks(endSample);
+        IslandService.preview(false, IslandService.SAMPLE_NONE);
         super.onPause();
     }
 
@@ -128,6 +133,7 @@ public class MainActivity extends Activity {
         LinearLayout card = Ui.card(page, "Posisi dan ukuran");
         Ui.add(card, Ui.text(this, "Atur sambil melihat pulau di bagian atas layar. Garis ungu "
                 + "menandai tepinya.", 13, Ui.MUTED, false), 4);
+        slider(card, "Lebar saat musik", Prefs.MUSIC_WIDTH, 90, 240, Prefs.DEFAULT_MUSIC_WIDTH);
         slider(card, "Lebar", Prefs.WIDTH, 40, 240, Prefs.DEFAULT_WIDTH);
         slider(card, "Tinggi", Prefs.HEIGHT, 20, 60, Prefs.DEFAULT_HEIGHT);
         slider(card, "Kiri / kanan", Prefs.X, -180, 180, 0);
@@ -135,7 +141,7 @@ public class MainActivity extends Activity {
 
         Ui.add(card, Ui.button(this, "Kembalikan ke standar", Ui.ACCENT_SOFT, Ui.ACCENT, () -> {
             Prefs.get(this).edit().remove(Prefs.WIDTH).remove(Prefs.HEIGHT)
-                    .remove(Prefs.X).remove(Prefs.Y).apply();
+                    .remove(Prefs.X).remove(Prefs.Y).remove(Prefs.MUSIC_WIDTH).apply();
             for (Runnable sync : sliderSync) sync.run();
         }), 14);
 
@@ -151,6 +157,8 @@ public class MainActivity extends Activity {
 
     private void slider(LinearLayout card, String label, String key, int min, int max,
                         int fallback) {
+        int sample = key.equals(Prefs.MUSIC_WIDTH)
+                ? IslandService.SAMPLE_MUSIC : IslandService.SAMPLE_NOTCH;
         LinearLayout head = Ui.row(this);
         head.addView(Ui.text(this, label, 14, Ui.INK, false), new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -175,28 +183,42 @@ public class MainActivity extends Activity {
 
             @Override
             public void onStartTrackingTouch(SeekBar s) {
-                IslandService.preview(true, true);
+                handler.removeCallbacks(endSample);
+                IslandService.preview(true, sample);
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar s) {
-                IslandService.preview(true, false);
+                IslandService.preview(true, IslandService.SAMPLE_NONE);
             }
         });
 
         LinearLayout row = Ui.row(this);
         row.addView(Ui.button(this, "−", Ui.ACCENT_SOFT, Ui.ACCENT,
-                () -> step(key, -1, min, max, fallback, sync)),
+                () -> {
+                    flash(sample);
+                    step(key, -1, min, max, fallback, sync);
+                }),
                 new LinearLayout.LayoutParams(dp(44), dp(44)));
         row.addView(bar, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(Ui.button(this, "+", Ui.ACCENT_SOFT, Ui.ACCENT,
-                () -> step(key, 1, min, max, fallback, sync)),
+                () -> {
+                    flash(sample);
+                    step(key, 1, min, max, fallback, sync);
+                }),
                 new LinearLayout.LayoutParams(dp(44), dp(44)));
         Ui.add(card, row, 6);
 
         sync.run();
         sliderSync.add(sync);
+    }
+
+    /** Menampilkan contoh sebentar setelah tombol − atau + ditekan. */
+    private void flash(int sample) {
+        handler.removeCallbacks(endSample);
+        IslandService.preview(true, sample);
+        handler.postDelayed(endSample, 2000);
     }
 
     private void step(String key, int delta, int min, int max, int fallback, Runnable sync) {
